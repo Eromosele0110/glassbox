@@ -500,9 +500,37 @@ glassbox doctor --bundle --bundle-output ./diag-crash.gbdiag
 **When to escalate:** Generate a diagnostics bundle and file an issue with the
 crash signal and stack trace.
 
+### Simulator crash diagnostics
+
+Minimum evidence to capture after a simulator process crash. Assumes a
+Linux/macOS shell, `glassbox` and `glassbox-sim` on `PATH`, and network access
+to the RPC endpoint for live runs (omit `--network`/`<tx-hash>` for offline
+replays).
+
+```sh
+# 1. Exit status and signal (run the failing command, then inspect $?)
+glassbox debug --verbose --network testnet <tx-hash> > debug.out 2> debug.err
+echo "exit=$?"   # 139 = SIGSEGV, 134 = SIGABRT
+
+# 2. Simulator binary version
+glassbox-sim --version
+
+# 3. Environment check (resolved paths)
+glassbox doctor --verbose > doctor.txt 2>&1
+
+# 4. Relevant config (redacted)
+glassbox config show --json | jq '{simulator, request_timeout, network}'
+```
+
+Attach `debug.out`, `debug.err`, `doctor.txt`, the exit status, and the
+`glassbox-sim --version` output to the issue. For full collection steps and
+redaction rules, see
+[incident-collection-runbook.md](./incident-collection-runbook.md).
+
 ---
 
 ## Simulation logic errors
+=======
 
 **Stable error code:** `SIMULATION_LOGIC_ERROR`
 
