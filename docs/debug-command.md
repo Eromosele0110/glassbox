@@ -472,7 +472,7 @@ When `--show-metrics` is set, a performance summary is printed after the simulat
 |---|---|---|
 | `--snapshot` | _(none)_ | Load pre-captured ledger state from a JSON snapshot instead of fetching from the network. |
 | `--live` / `--latest-ledger` | `false` | Replay against the current validated ledger state (live data). |
-| `--protocol-version` | _(auto)_ | Override the Soroban protocol version for simulation. |
+| `--protocol-version` | _(auto)_ | Override the Soroban protocol version for simulation. Supported range: `20`–`23`. |
 | `--mock-time` | `0` | Override the ledger timestamp (Unix seconds). |
 | `--mock-base-fee` | `0` | Override the base fee (stroops) for fee sufficiency checks. |
 | `--mock-gas-price` | `0` | Override the gas price multiplier. |
@@ -480,7 +480,69 @@ When `--show-metrics` is set, a performance summary is printed after the simulat
 | `--mock-ledger-manifest` | _(none)_ | Path to a JSON manifest containing `ledger_entries` for bulk override. |
 | `--op` / `--operation` | `-1` (all) | Select a specific zero-based operation index. Use `0` for first, `1` for second, etc. Values below `-1` are rejected. |
 
+### Protocol version compatibility (`--protocol-version`)
+
+`--protocol-version` pins the Soroban protocol version used by the local
+simulator instead of letting it negotiate one from the network. The flag is
+validated by `validateProtocolVersion` in `internal/cmd/debug_dry_run.go`,
+which accepts only the range **20–23** (inclusive). Any other value is rejected
+during preflight, before any network call or simulation.
+
+**Assumptions for the examples below:** a Unix-like shell, network access to
+the selected `--network` RPC endpoint, and a valid 64-character lowercase hex
+transaction hash (shown abbreviated as `5c0a…90ab` for readability — substitute
+a real hash).
+
+```sh
+# Pin the simulator to protocol version 22 on testnet
+glassbox debug --network testnet --protocol-version 22 5c0a1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab
+```
+
+An unsupported version fails immediately with an error naming the value and the
+supported range:
+
+```sh
+glassbox debug --network testnet --protocol-version 24 5c0a1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab
+```
+
+```
+Error: protocol version 24 is outside the supported range (20-23)
+```
+
+> **Note:** `--protocol-version` is not checked under `--dry-run` (see
+> [Validation & Dry-Run](#validation--dry-run)); the range check above runs in
+> the shared preflight, so an out-of-range value is still rejected before the
+> dry-run plan is rendered.
+
+### Selecting a single operation (`--op` / `--operation`)
+
+Transactions can contain multiple operations. By default `debug` simulates and
+traces **all** operations (`--op -1`). Pass `--op <n>` (or the legacy alias
+`--operation <n>`) to isolate one operation.
+
+- Indices are **zero-based**: `0` is the first operation, `1` the second, and so on.
+- `-1` (the default) means "all operations".
+- Values below `-1` are rejected during preflight; the error message suggests
+  `0` for the first operation.
+
+**Assumptions:** same as above — network access to the selected `--network` and
+a valid 64-character lowercase hex transaction hash.
+
+```sh
+# Trace only the second operation (index 1) of the transaction
+glassbox debug --network testnet --op 1 5c0a1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab
+```
+
+The trace output then contains only the selected operation's steps, and the
+operation header reports the zero-based index:
+
+```
+Operation 1 (index 1): invokeContractFunction
+  ...
+```
+
 ---
+=======
 
 ## Source Mapping Flags
 
