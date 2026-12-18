@@ -373,8 +373,33 @@ glassbox version
 glassbox doctor
 ```
 
-`glassbox doctor --fix` builds and installs the simulator binary automatically if it is
-missing.
+Expected output on a healthy installation:
+
+```
+glassbox version 0.x.y (commit abc1234)
+
+Glassbox Environment Diagnostics
+=============================
+[OK] Go compiler (go1.26.x)
+[OK] Rust toolchain (rustc 1.86.0)
+[OK] Cargo package manager (cargo 1.86.0)
+[OK] Glassbox simulator binary (1.0.0)
+[OK] Cache directory (~/.glassbox/cache)
+...
+[OK] All dependencies are installed and ready!
+```
+
+If any line shows `[FAIL]`, follow the `→` hint printed next to it. Items marked
+`[FAIL*]` can be fixed automatically:
+
+```bash
+glassbox doctor --fix      # prompts before each fix
+glassbox doctor --fix --yes  # non-interactive (CI / setup scripts)
+```
+
+`glassbox doctor --fix` also builds and installs the simulator binary automatically if it is
+missing. For the full symptom-to-check mapping see
+[docs/troubleshooting-index.md](docs/troubleshooting-index.md#doctor-symptom-to-check-mapping).
 
 #### Initializing a project
 
@@ -389,6 +414,27 @@ glassbox init
 glassbox init --network testnet --rpc-url https://soroban-testnet.stellar.org
 ```
 
+Expected output on success:
+
+```
+Initializing Glassbox project...
+✓  Created Glassbox.toml
+✓  Created .glassbox/cache/
+✓  Created .glassbox/snapshots/
+✓  Created .glassbox/traces/
+✓  Created overrides/
+✓  Created wasm/
+Project initialized. Edit Glassbox.toml to set your RPC URL and network.
+```
+
+If `Glassbox.toml` already exists, `glassbox init` exits with:
+
+```
+Error: CONFIG_ERROR: Glassbox.toml already exists. Use --force to overwrite.
+```
+
+Pass `--force` to overwrite an existing `Glassbox.toml` without prompting.
+
 `glassbox init` creates these paths (all relative to the project root):
 
 | Path | Purpose |
@@ -399,8 +445,6 @@ glassbox init --network testnet --rpc-url https://soroban-testnet.stellar.org
 | `.glassbox/traces/` | Exported trace files |
 | `overrides/` | Mock ledger entry overrides |
 | `wasm/` | Local WASM contract binaries |
-
-Pass `--force` to overwrite an existing `Glassbox.toml` without prompting.
 
 #### Global flags
 
@@ -789,41 +833,86 @@ glassbox version --json
 
 ## Documentation
 
-- **[Navigation Map](docs/navigation-map.md)**: Goal-oriented journey index — find the right document for debugging, session management, signing, automation, observability, and security review without searching every guide.
-- **[Session Subcommand Reference](docs/session-reference.md)**: Single-page reference for every `glassbox session` subcommand: flags, examples, exit codes, and conflict policies.
-- **[Session Recovery Decision](docs/session-recovery-decision.md)**: Decision flowchart for `session recover`: when recovery proceeds, when it refuses, and what to do when both paths fail.
-- **[Session Locking](docs/session-locking.md)**: Advisory lock protocol, concurrent-write conflict behaviour, and `SESSION_WRITE_CONFLICT` resolution.
-- **[Session Doctor Examples](docs/session-doctor-examples.md)**: Annotated examples of `session doctor` output with remediation steps.
-- **[Troubleshooting Index](docs/troubleshooting-index.md)**: Symptom-oriented index that routes common setup, RPC, source-map, session, and signing symptoms to the right existing troubleshooting page without duplicating procedures.
-- **[Observability Troubleshooting](docs/observability-troubleshooting.md)**: Practical guide to logs, Prometheus metrics, OpenTelemetry traces, telemetry events, correlation IDs, and collection failure diagnosis.
-- **[Source Mapping](docs/source-mapping.md)**: Implementation details for mapping WASM failures to Rust source code.
-- **[Source Mapping Troubleshooting](docs/source-mapping-troubleshooting.md)**: Diagnosing missing source links, stripped binaries, and path alias mismatches.
-- **[Source Origin Classification](docs/source-origin-classification.md)**: How resolved source origins are classified (`full`, `partial`, `heuristic`, `unknown`) and what each quality level means.
-- **[JSON CLI Output](docs/json-output.md)**: Machine-readable `--json` / `--format json` options for automation.
-- **[Audit Log Signing](docs/audit-signing.md)**: Software and HSM signing for audit logs.
-- **[Audit KMS Signing](docs/audit-kms-signing.md)**: AWS KMS signing integration.
-- **[Audit Verify Command](docs/audit-verify-command.md)**: Flag reference, verification steps, and expected output for `audit:verify`.
-- **[Audit Bundle Contents](docs/audit-bundle-contents.md)**: `.auditbundle` ZIP format, manifest schema, and public key catalog.
-- **[Audit Verify Policy](docs/audit-verify-policy.md)**: Trust policy configuration for `audit:verify` and `bundle:verify`.
-- **[Canonicalization](docs/audit-canonicalization.md)**: Deterministic JSON serialization for audit log hashing.
-- **[Trace Profiling](docs/trace-profiling.md)**: CPU/memory flamegraph generation from contract traces.
-- **[Trace Export Validation](docs/trace-export-validation.md)**: Validated `--trace-output` and format options.
-- **[Incremental Trace Refresh](docs/incremental-trace-refresh.md)**: Incremental trace viewer state persistence.
-- **[Snapshot Deduplication](docs/snapshot-deduplication.md)**: How ledger snapshots are deduplicated.
-- **[Snapshot Integrity](docs/snapshot-integrity.md)**: Integrity checks run on snapshot files at load time.
-- **[Sandboxed Replay](docs/sandboxed-replay.md)**: Isolated WASM replay in a sandboxed environment.
-- **[Deterministic Replay](docs/deterministic-replay.md)**: Using `--deterministic` and `--deterministic-seed` for reproducible results.
-- **[Environment Variables](docs/environment-variables.md)**: Full reference for every `GLASSBOX_*` environment variable.
-- **[Exit Codes](docs/exit-codes.md)**: Stable exit code reference for scripting and CI.
-- **[Binding Validation](docs/binding-validation.md)**: ABI binding generation and validation.
-- **[Runtime Binding Validation](docs/runtime-binding-validation.md)**: Runtime validators for command inputs, trace payloads, audit records, and session envelopes.
-- **[Session Bookmarking](docs/session-bookmarking.md)**: Persistent session management and bookmarks.
-- **[Security Warnings](docs/security-warnings.md)**: Deprecated host functions and security findings.
-- **[Telemetry Metadata](docs/telemetry-metadata.md)**: What telemetry data is collected and how.
-- **[Telemetry Sampling](docs/telemetry-sampling.md)**: Sampling strategy for telemetry events.
-- **[Watch Mode](docs/WATCH_MODE.md)**: `--watch` and `--watch-files` polling modes.
-- **[Regression Test Guide](docs/regression-test-guide.md)**: How to write structured regression tests.
-- **[Interactive Trace Showcase](docs/showcase/README.md)**: Try out the interactive trace explorer online.
+**New here?** The shortest path to a working debug session:
+
+1. Install and verify — [Installation and Configuration](#installation-and-configuration)
+2. Run your first debug — [Debugging a Transaction](#debugging-a-transaction)
+3. Something went wrong — [Troubleshooting Index](docs/troubleshooting-index.md)
+4. Explore all workflows by goal — [Navigation Map](docs/navigation-map.md)
+
+The reference entries below are grouped by area. Each entry notes whether it is a
+command reference, a runbook, an ADR, a guide, or an example.
+
+---
+
+### Navigation and troubleshooting
+
+- **[Navigation Map](docs/navigation-map.md)** _(Guide)_: Goal-oriented journey index — find the right document for debugging, session management, signing, automation, observability, and security review without searching every guide.
+- **[Troubleshooting Index](docs/troubleshooting-index.md)** _(Runbook)_: Symptom-oriented index that routes common setup, RPC, source-map, session, and signing symptoms to the right existing troubleshooting page without duplicating procedures. Includes the `glassbox doctor` check mapping and stable error-code lookup.
+- **[Observability Troubleshooting](docs/observability-troubleshooting.md)** _(Runbook)_: Practical guide to logs, Prometheus metrics, OpenTelemetry traces, telemetry events, correlation IDs, and collection failure diagnosis.
+
+### Session management
+
+- **[Session Subcommand Reference](docs/session-reference.md)** _(Reference)_: Single-page reference for every `glassbox session` subcommand: flags, examples, exit codes, and conflict policies.
+- **[Session Recovery Decision](docs/session-recovery-decision.md)** _(Runbook)_: Decision flowchart for `session recover`: when recovery proceeds, when it refuses, and what to do when both paths fail.
+- **[Session Locking](docs/session-locking.md)** _(Reference)_: Advisory lock protocol, concurrent-write conflict behaviour, and `SESSION_WRITE_CONFLICT` resolution.
+- **[Session Doctor Examples](docs/session-doctor-examples.md)** _(Example)_: Annotated examples of `session doctor` output with remediation steps.
+- **[Session Bookmarking](docs/session-bookmarking.md)** _(Guide)_: Persistent session management and bookmarks.
+
+### Source mapping and replay
+
+- **[Source Mapping](docs/source-mapping.md)** _(Reference)_: Implementation details for mapping WASM failures to Rust source code.
+- **[Source Mapping Troubleshooting](docs/source-mapping-troubleshooting.md)** _(Runbook)_: Diagnosing missing source links, stripped binaries, and path alias mismatches.
+- **[Source Origin Classification](docs/source-origin-classification.md)** _(Reference)_: How resolved source origins are classified (`full`, `partial`, `heuristic`, `unknown`) and what each quality level means.
+- **[Snapshot Deduplication](docs/snapshot-deduplication.md)** _(Reference)_: How ledger snapshots are deduplicated during replay.
+- **[Snapshot Integrity](docs/snapshot-integrity.md)** _(Reference)_: Integrity checks run on snapshot files at load time.
+- **[Sandboxed Replay](docs/sandboxed-replay.md)** _(Guide)_: Isolated WASM replay in a sandboxed environment.
+- **[Deterministic Replay](docs/deterministic-replay.md)** _(Guide)_: Using `--deterministic` and `--deterministic-seed` for reproducible results.
+- **[Watch Mode](docs/WATCH_MODE.md)** _(Reference)_: `--watch` and `--watch-files` polling modes and troubleshooting.
+
+### Audit signing and verification
+
+- **[Audit Log Signing](docs/audit-signing.md)** _(Guide)_: Software and HSM signing for audit logs.
+- **[Audit KMS Signing](docs/audit-kms-signing.md)** _(Guide)_: AWS KMS signing integration.
+- **[Audit Verify Command](docs/audit-verify-command.md)** _(Reference)_: Flag reference, verification steps, and expected output for `audit:verify`.
+- **[Audit Bundle Contents](docs/audit-bundle-contents.md)** _(Reference)_: `.auditbundle` ZIP format, manifest schema, and public key catalog.
+- **[Audit Verify Policy](docs/audit-verify-policy.md)** _(Reference)_: Trust policy configuration for `audit:verify` and `bundle:verify`.
+- **[Canonicalization](docs/audit-canonicalization.md)** _(Reference)_: Deterministic JSON serialization for audit log hashing.
+
+### Tracing and profiling
+
+- **[Trace Profiling](docs/trace-profiling.md)** _(Guide)_: CPU/memory flamegraph generation from contract traces.
+- **[Trace Export Validation](docs/trace-export-validation.md)** _(Reference)_: Validated `--trace-output` and format options.
+- **[Incremental Trace Refresh](docs/incremental-trace-refresh.md)** _(Reference)_: Incremental trace viewer state persistence.
+- **[Interactive Trace Showcase](docs/showcase/README.md)** _(Example)_: Try out the interactive trace explorer online.
+
+### Automation and integration
+
+- **[JSON CLI Output](docs/json-output.md)** _(Reference)_: Machine-readable `--json` / `--format json` options for automation.
+- **[Environment Variables](docs/environment-variables.md)** _(Reference)_: Full reference for every `GLASSBOX_*` environment variable.
+- **[Exit Codes](docs/exit-codes.md)** _(Reference)_: Stable exit code reference for scripting and CI.
+- **[Binding Validation](docs/binding-validation.md)** _(Guide)_: ABI binding generation and validation.
+- **[Runtime Binding Validation](docs/runtime-binding-validation.md)** _(Reference)_: Runtime validators for command inputs, trace payloads, audit records, and session envelopes.
+- **[Regression Test Guide](docs/regression-test-guide.md)** _(Guide)_: How to write structured regression tests.
+
+### Security and telemetry
+
+- **[Security Warnings](docs/security-warnings.md)** _(Reference)_: Deprecated host functions and security findings.
+- **[Telemetry Metadata](docs/telemetry-metadata.md)** _(Reference)_: What telemetry data is collected and how.
+- **[Telemetry Sampling](docs/telemetry-sampling.md)** _(Reference)_: Sampling strategy for telemetry events.
+
+### Architecture Decision Records
+
+The `docs/adr/` directory contains ADRs that capture significant design choices and their rationale. Each ADR has a status (`Accepted`, `Proposed`, `Deprecated`, or `Superseded`).
+
+- **[ADR Index](docs/adr/README.md)** _(ADR)_: Full table of all ADRs with status and date.
+- **[ADR-003](docs/adr/003-trust-boundaries.md)** _(ADR)_: Trust boundaries and component trust levels.
+- **[ADR-004](docs/adr/004-data-classification.md)** _(ADR)_: Data classification and cross-boundary data flows.
+- **[ADR-005](docs/adr/005-canonicalization-ownership.md)** _(ADR)_: Canonicalization ownership.
+- **[ADR-006](docs/adr/006-provider-isolation.md)** _(ADR)_: Provider isolation.
+- **[ADR-007](docs/adr/007-offline-guarantees.md)** _(ADR)_: Offline guarantees for replay and signing.
+- **[ADR-008](docs/adr/deeplink-parameters.md)** _(ADR)_: Deeplink parameters.
+- **[ADR-009](docs/adr/simulation-failure-diagnostics.md)** _(ADR)_: Simulation failure diagnostics strategy.
 
 ## Technical Analysis
 
@@ -869,6 +958,26 @@ is not already present — no manual `rustup install` step is required.
 > [Chocolatey](https://chocolatey.org/) (`choco install make`) or
 > [Scoop](https://scoop.sh/) (`scoop install make`), or run the underlying
 > `go build` / `cargo build` commands directly (see [Building for a specific OS](#building-for-a-specific-os)).
+
+### Codebase navigation
+
+The repository is split across four language boundaries. Use this table to find the right directory and test command before making a change.
+
+| Component | Root directory | Language | Build command | Test command |
+|-----------|---------------|----------|---------------|--------------|
+| Go CLI (commands, flags, session, audit) | `cmd/glassbox/`, `internal/` | Go 1.26 | `go build -o bin/glassbox ./cmd/glassbox` | `go test ./...` |
+| Rust simulator (`glassbox-sim`) | `simulator/` | Rust 1.86.0 | `make rust-build` | `make rust-test` |
+| TypeScript bindings and tests | `src/` | Node.js 20 | `npm run build` | `npx jest --ci` |
+| Documentation and ADRs | `docs/`, `docs/adr/` | Markdown | — | `make validate-docs` |
+| Utility binaries (snapshot, SBOM, dashboard) | `cmd/` subdirectories | Go 1.26 | `go build ./cmd/<name>` | `go test ./cmd/<name>/...` |
+
+**Where to start for common change types:**
+
+- Fix a CLI flag or command behaviour → `internal/cmd/` (Go); run `go test ./internal/cmd/...`
+- Change simulation logic → `simulator/src/` (Rust); run `make rust-test`
+- Update TypeScript bindings or add a binding test → `src/bindings/`; run `make check-bindings-drift`
+- Add or correct documentation → `docs/`; run `make validate-docs-links` to check relative links
+- Add an ADR → `docs/adr/` following the `NNN-kebab-case-title.md` convention; update `docs/adr/README.md`
 
 ### Platform Support
 
@@ -953,6 +1062,14 @@ make release-windows  # Windows amd64
     # Or manually
     cd simulator && cargo build --release && cd ..
     ```
+
+    A successful build prints `Compiling glassbox-sim ...` lines and ends with:
+    ```
+    Finished `release` profile [optimized] target(s) in Xs
+    ```
+    If the build fails with a toolchain version error, check that `rustc --version`
+    reports `1.86.0`; the pinned version in `rust-toolchain.toml` should be installed
+    automatically by `rustup` when you run any `cargo` command inside `simulator/`.
 
     **Alternative**: Use `glassbox doctor --fix` to automatically build and install the simulator binary after building the Go CLI.
 
