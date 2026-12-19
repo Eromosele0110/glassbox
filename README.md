@@ -57,6 +57,9 @@ Or from a JSON envelope file:
 glassbox debug --json-file tx.json
 ```
 
+For worked examples with expected output and assumptions, see
+[docs/debug-command.md](docs/debug-command.md).
+
 Expected output (testnet success):
 
 ```
@@ -271,9 +274,10 @@ go build -o ./bin/generate-xdr-snapshot ./cmd/generate-xdr-snapshot
 The snapshot format is soroban-cli compatible:
 `{"ledgerEntries": [["<BASE64_KEY>", "<BASE64_VALUE>"], ...]}`
 
-See [docs/snapshot-deduplication.md](docs/snapshot-deduplication.md) for how duplicate
-ledger entries are handled during replay, and [docs/sandboxed-replay.md](docs/sandboxed-replay.md)
-for isolating replay in a sandbox environment.
+See [docs/debug-command.md](docs/debug-command.md) for end-to-end worked examples of
+offline XDR/JSON replay and snapshot save/load, [docs/snapshot-deduplication.md](docs/snapshot-deduplication.md)
+for how duplicate ledger entries are handled during replay, and
+[docs/sandboxed-replay.md](docs/sandboxed-replay.md) for isolating replay in a sandbox environment.
 
 ### Audit Log Signing (software / HSM)
 

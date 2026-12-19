@@ -329,6 +329,63 @@ glassbox debug --json-file ./tx.json
 
 Both files are validated for existence before any processing begins. The JSON format must contain an `envelope_xdr` field. Optionally include `result_meta_xdr` and `network`.
 
+#### Worked example: local XDR replay
+
+**Assumptions:** a built `glassbox` binary on your `PATH` (or invoked as `./glassbox`), a local file containing a base64-encoded `TransactionEnvelope`, and **no network access or credentials** — `--xdr-file` makes zero RPC calls.
+
+Create `./tx.xdr` containing the base64 XDR of a `TransactionEnvelope` (a single line, no whitespace):
+
+```text
+AAAAAgAAAABq5c1k1c1k1c1k1c1k1c1k1c1k1c1k1c1k1c1k1c1kAAAAAZAAAAAAAAAAEAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==
+```
+
+Then replay it offline:
+
+```sh
+glassbox debug --xdr-file ./tx.xdr
+```
+
+Expected output (abbreviated; the trace is rendered to stdout):
+
+```
+Transaction: (from local envelope)
+Network:     (from envelope / default)
+Operations:  1
+
+Trace:
+  [1] <contract-id> <function-name>
+      Return value: <decoded value>
+      Budget: <cpu instructions> instructions, <memory bytes> bytes
+
+Simulation complete.
+```
+
+If the file is missing, the command fails before any processing with a file-not-found error naming the path.
+
+#### Worked example: JSON envelope replay
+
+**Assumptions:** same as above — a built `glassbox` binary and no network access or credentials. Use `--json-file` when you have a structured export rather than a raw XDR blob.
+
+Create `./tx.json`:
+
+```json
+{
+  "envelope_xdr": "AAAAAgAAAABq5c1k1c1k1c1k1c1k1c1k1c1k1c1k1c1k1c1k1c1kAAAAAZAAAAAAAAAAEAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "result_meta_xdr": "",
+  "network": "testnet"
+}
+```
+
+Only `envelope_xdr` is required; `result_meta_xdr` and `network` are optional. Then replay it offline:
+
+```sh
+glassbox debug --json-file ./tx.json
+```
+
+Expected output matches the XDR replay above (the trace is rendered to stdout), with the network taken from the `network` field when present.
+
+> **JSON envelope vs. raw XDR:** `--xdr-file` reads a bare base64 `TransactionEnvelope`; `--json-file` reads a JSON object whose `envelope_xdr` field holds that same base64 string, optionally alongside `result_meta_xdr` and `network`. The two flags are mutually exclusive — supplying both fails with `only one of --xdr-file or --json-file may be specified`.
+
 ### Offline snapshot replay
 
 ```sh
@@ -336,6 +393,51 @@ glassbox debug --load-snapshots ./tx-registry.json
 ```
 
 Replays a previously saved snapshot registry without any network connectivity. See [snapshot-deduplication.md](./snapshot-deduplication.md).
+
+#### Worked example: save and load snapshots end to end
+
+**Assumptions:** a built `glassbox` binary, network access to the selected RPC endpoint for the **save** step (plus `--rpc-token` / `GLASSBOX_RPC_TOKEN` if your endpoint requires authentication), and **no network access** for the **load** step. Use a local, git-ignored directory such as `./snapshots/` — snapshot files contain ledger state and should not be committed.
+
+1. Save a snapshot registry while debugging a transaction on testnet:
+
+```sh
+mkdir -p ./snapshots
+glassbox debug --save-snapshots ./snapshots/my-tx.json --network testnet 5c0a1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab
+```
+
+Expected output (abbreviated):
+
+```
+Transaction: 5c0a1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab
+Network:     testnet
+
+Trace:
+  [1] <contract-id> <function-name>
+      ...
+
+Snapshot registry saved to ./snapshots/my-tx.json
+```
+
+2. Replay the saved state offline:
+
+```sh
+glassbox debug --load-snapshots ./snapshots/my-tx.json
+```
+
+Expected output (abbreviated):
+
+```
+Transaction: (from snapshot registry)
+Network:     testnet
+
+Trace:
+  [1] <contract-id> <function-name>
+      ...
+
+Simulation complete.
+```
+
+> **Safety:** keep snapshot registries in a local, git-ignored path. They may contain ledger entries and transaction data — never commit them, and never embed RPC tokens or private keys in the file or the command line.
 
 ---
 
@@ -682,6 +784,9 @@ glassbox debug --wasm ./build/contract.wasm --args "my-arg"
 
 # Debug from a saved XDR file
 glassbox debug --xdr-file ./envelope.xdr
+
+# Debug from a structured JSON envelope export
+glassbox debug --json-file ./tx.json
 
 # Output machine-readable JSON
 glassbox debug --json 5c0a1234...ef7890ab
