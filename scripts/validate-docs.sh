@@ -47,7 +47,6 @@
 #   SKIP_FLAG_CHECK       Set to 1 to skip flag smoke check (e.g. when binary not built)
 #   SKIP_FIXTURE_CHECK    Set to 1 to skip fixture line-ending check
 =======
-=======
 #
 # Exit codes:
 #   0   All requested checks passed.
