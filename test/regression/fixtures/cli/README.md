@@ -25,6 +25,13 @@ cli_format_yaml_rejected_issue230_env.json      ← stem: cli_format_yaml_reject
 cli_format_yaml_rejected_issue230_expected.txt  ← stem: cli_format_yaml_rejected_issue230_expected
 ```
 
+Companion files for the same scenario (input plus expected output, or env
+overrides plus expected output) need **distinct stems**: the fixture ID is
+the filename with every extension removed, and two files that reduce to the
+same ID in this layer fail the index check. Suffix the stems, for example
+`cli_format_yaml_rejected_issue230_env.json` and
+`cli_format_yaml_rejected_issue230_expected.txt`.
+
 Examples:
 - `cli_format_yaml_rejected_issue230_env.json`
 - `cli_format_yaml_rejected_issue230_expected.txt`
