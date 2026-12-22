@@ -34,19 +34,21 @@ glassbox auth-debug --network testnet <transaction-hash>
 | `--detailed` | `false` | Show detailed analysis, summary metrics, and missing signatures. Has no effect when combined with `--json` (JSON output already contains full detail). |
 | `--json` | `false` | Emit the authorization trace as machine-readable JSON on stdout. |
 
-The `GLASSBOX_RPC_TOKEN` environment variable (or the `rpc_token` config value) supplies the RPC authentication token.
+The `GLASSBOX_RPC_TOKEN` environment variable (or the `rpc_token` config value) supplies the RPC authentication token. Unlike `debug`, `auth-debug` has no `--rpc-token` flag; the environment variable takes precedence over the config value. See [RPC bearer token examples](./rpc-token-examples.md).
 
 ---
 
 ## Validation
 
-All inputs are checked early in `PreRunE`, before any network connection is opened:
+All inputs are checked early in `PreRunE`, before any network connection is opened. The hash and RPC URL validations collect **all problems in a single pass** using `ValidateAuthTraceInputs`, so users see every issue at once instead of one error at a time:
 
 1. **Transaction hash format** — must be exactly 64 hexadecimal characters.
 2. **`--rpc-url` format** — when provided, each (optionally comma-separated) URL must use the `http` or `https` scheme and include a host.
 3. **Network name** — must be a built-in network (`testnet`, `mainnet`, `futurenet`) or a custom network defined in config.
 
 When `--network` is not supplied explicitly, the command attempts to auto-detect the network from the transaction and prints the resolved value (`Resolved network: testnet`).
+
+Multiple validation failures are reported together in a single numbered list so users can fix all problems before retrying.
 
 ---
 
@@ -78,6 +80,111 @@ Because the warning is written to stderr, `--json` output on stdout stays clean 
 
 ---
 
+## Multi-signature threshold failure scenarios
+
+The examples below assume a Unix-like shell, a built `glassbox` binary on `PATH`, and network access to the configured RPC endpoint (or a `GLASSBOX_RPC_TOKEN` value when the endpoint requires authentication). Replace the placeholder hash with the 64-character hexadecimal hash of the transaction under investigation.
+
+### Scenario 1 — threshold not met
+
+A multi-signature account requires more weighted signatures than were supplied, so the authorization entry fails the threshold check.
+
+```sh
+glassbox auth-debug --network testnet --detailed 5c0a1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab
+```
+
+Expected output excerpt (abridged):
+
+```
+Resolved network: testnet
+Authorization trace for transaction 5c0a1234...ef7890ab
+  Status: FAILED
+  Failures: 1
+  Missing signatures: 1
+  - entry 0: threshold not met (weight 1 of required 2)
+```
+
+**Interpretation:** `Missing signatures` is non-zero and the failure names the threshold check. The account's signer weights sum to less than the required threshold for the operation; collect the remaining signatures (or raise the signer weight) and resubmit. Re-run with `--json` to inspect the per-entry `failures` and `missing_signatures` fields.
+
+### Scenario 2 — signer-set mismatch
+
+The transaction was signed by keys that are not part of the account's current signer set (for example, a signer was rotated out after the transaction was built).
+
+```sh
+glassbox auth-debug --network testnet --detailed 5c0a1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab
+```
+
+Expected output excerpt (abridged):
+
+```
+Resolved network: testnet
+Authorization trace for transaction 5c0a1234...ef7890ab
+  Status: FAILED
+  Failures: 1
+  Missing signatures: 0
+  - entry 0: signer not found in account signer set
+```
+
+**Interpretation:** `Missing signatures` is `0` but a failure is still recorded, and the failure identifies a signer that is not in the account's signer set. Confirm the account's current signers on the target network and rebuild/re-sign the transaction with an active signer. If the hash or `--network` is wrong, the trace may also report `no_auth_data`; see the warning above.
+
+---
+
+## Privacy and safe sharing
+
+`auth-debug` output is intended for debugging and may contain sensitive material. Before pasting output into an issue, chat, or ticket, review the following:
+
+| Field | Emitted? | Notes |
+|---|---|---|
+| Transaction hash | Yes | Public on-chain identifier; safe to share. |
+| Network and RPC URL | Yes | The RPC URL may reveal internal endpoints; redact hostnames if private. |
+| Account identifiers (account IDs / contract IDs) | Yes | Public on-chain addresses, but they link activity to an account; redact if the account is sensitive. |
+| Signer keys / public keys | Yes | Public keys are not secrets, but they identify signers; redact when sharing externally. |
+| Signatures | Yes (as part of authorization entries) | Signatures are not private keys, but treat them as sensitive and redact before sharing. |
+| Private keys / seeds | No | Never read or emitted by `auth-debug`. |
+| RPC bearer token (`GLASSBOX_RPC_TOKEN`) | No | Not included in stdout, stderr, or JSON output. |
+
+Guidance for sharing safely:
+
+- Prefer `--json` output when filing issues so reviewers can see the structured trace, then redact account IDs, public keys, signatures, and any private RPC hostnames.
+- Do not paste raw `GLASSBOX_RPC_TOKEN` values or config files containing `rpc_token`.
+- If you only need to confirm a failure category, share the `Status`, `Failures`, and `Missing signatures` summary lines rather than the full trace.
+- Persisted auth sessions (`session.AuthSession`) store the transaction hash, network, and RPC endpoint; treat session files with the same care as command output.
+
+---
+
+## Session persistence
+=======
+
+An auth-debug run can be recorded as an **auth session** so its inputs and
+outcome can be associated with the parent debug session and replayed or audited
+later. The persisted record (`session.AuthSession`) captures the transaction
+hash, network, RPC endpoint, the `--detailed`/`--json` flags, the number of
+authorization events / failures / missing signatures, and the terminal status.
+
+Before an auth session is written or replayed it is checked by
+`session.ValidateAuthSession`, which rejects corrupt or inconsistent records
+**up front** with explicit, field-level diagnostics rather than letting a
+malformed record fail deep in persistence. The validated invariants are:
+
+| Field | Rule |
+|---|---|
+| `SessionID` | Must be present (links the analysis to a parent debug session). |
+| `TxHash` | Must be exactly 64 hexadecimal characters. |
+| `Network` | Must be a recognised Stellar network (`testnet`, `mainnet`, `futurenet`). |
+| `RPCURL` | When set, must be an `http`/`https` URL with a host. |
+| `StartedAt` | Must be non-zero. |
+| `CompletedAt` | When set, must not be before `StartedAt`. |
+| `AuthEventCount`, `FailureCount`, `MissingSignatureCount` | Must be non-negative. |
+| `Status` | Must be one of `completed`, `failed`, `no_auth_data`. |
+| `Error` | Required when `Status` is `failed`; must be empty otherwise. |
+| `FailureCount` | Must be `0` when `Status` is `no_auth_data`. |
+
+Each violation is reported as a `{Field, Description, Hint}` issue, and
+`AuthSessionReport.Error()` renders them as a single actionable, multi-line
+message (every problem is listed, not just the first), so a bad record is
+surfaced clearly instead of as a low-level persistence error.
+
+---
+
 ## Examples
 
 ```sh
@@ -90,13 +197,18 @@ glassbox auth-debug --network testnet 5c0a1234...ef7890ab
 # Detailed analysis with summary metrics and missing signatures
 glassbox auth-debug --detailed 5c0a1234...ef7890ab
 
-# Machine-readable JSON output
+# Machine-readable JSON output (--detailed has no effect here; JSON always includes full detail)
 glassbox auth-debug --json 5c0a1234...ef7890ab
+
+# Use a custom RPC endpoint
+glassbox auth-debug --rpc-url https://soroban-testnet.stellar.org --network testnet 5c0a1234...ef7890ab
 ```
 
 ---
 
 ## See Also
 
-- [`glassbox debug`](./debug-command.md) — full transaction execution trace
-- [`glassbox doctor`](./sandboxed-replay.md) — environment setup checker
+- [`glassbox debug`](./debug-command.md) — full transaction execution trace and all debug flags
+- [`glassbox session` subcommand reference](./session-reference.md) — save, resume, and manage auth-debug sessions
+- [Troubleshooting Index — Signing symptoms](./troubleshooting-index.md#signing-symptoms) — HSM and signing error routing
+- [Navigation map](./navigation-map.md) — goal-oriented journey index

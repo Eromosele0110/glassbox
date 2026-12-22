@@ -12,6 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dotandev/glassbox/internal/clioutput"
+	"github.com/dotandev/glassbox/internal/config"
+	"github.com/dotandev/glassbox/internal/plan"
 	"github.com/dotandev/glassbox/internal/rpc"
 	"github.com/dotandev/glassbox/internal/sourcemap"
 	"github.com/dotandev/glassbox/internal/trace"
@@ -173,24 +176,35 @@ func runDebugDryRun(cmd *cobra.Command, txHash string) error {
 
 	// Source discovery pre-flight: validate --contract-source when set.
 	if contractSourceFlag != "" {
-		info, statErr := os.Stat(contractSourceFlag)
-		if statErr != nil {
-			if os.IsNotExist(statErr) {
-				failures = append(failures, fmt.Sprintf("contract-source: directory not found: %q", contractSourceFlag))
-				fmt.Fprintf(errOut, "[FAIL] --contract-source directory not found: %q\n"+
-					"       Fix: provide the path to your contract source directory (the one containing src/)\n"+
-					"       Example: --contract-source ./contracts/my_contract/src\n", contractSourceFlag)
-			} else {
-				failures = append(failures, fmt.Sprintf("contract-source: cannot access %q: %v", contractSourceFlag, statErr))
-				fmt.Fprintf(errOut, "[FAIL] --contract-source: cannot access %q: %v\n"+
-					"       Fix: check file permissions\n", contractSourceFlag, statErr)
+		trimmed := strings.TrimSpace(contractSourceFlag)
+		if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+			label := "empty or whitespace"
+			if strings.ContainsRune(trimmed, 0) {
+				label = "contains null bytes"
 			}
-		} else if !info.IsDir() {
-			failures = append(failures, fmt.Sprintf("contract-source: %q is a file, not a directory", contractSourceFlag))
-			fmt.Fprintf(errOut, "[FAIL] --contract-source: %q is a file, not a directory\n"+
-				"       Fix: provide the path to a directory, not a file\n", contractSourceFlag)
+			failures = append(failures, fmt.Sprintf("contract-source: path %s", label))
+			fmt.Fprintf(errOut, "[FAIL] --contract-source: path %s and cannot be used\n"+
+				"       Fix: provide a valid directory path without null or whitespace-only values\n", label)
 		} else {
-			fmt.Fprintf(out, "[OK]   Source directory: %s\n", contractSourceFlag)
+			info, statErr := os.Stat(trimmed)
+			if statErr != nil {
+				if os.IsNotExist(statErr) {
+					failures = append(failures, fmt.Sprintf("contract-source: directory not found: %q", trimmed))
+					fmt.Fprintf(errOut, "[FAIL] --contract-source directory not found: %q\n"+
+						"       Fix: provide the path to your contract source directory (the one containing src/)\n"+
+						"       Example: --contract-source ./contracts/my_contract/src\n", trimmed)
+				} else {
+					failures = append(failures, fmt.Sprintf("contract-source: cannot access %q: %v", trimmed, statErr))
+					fmt.Fprintf(errOut, "[FAIL] --contract-source: cannot access %q: %v\n"+
+						"       Fix: check file permissions\n", trimmed, statErr)
+				}
+			} else if !info.IsDir() {
+				failures = append(failures, fmt.Sprintf("contract-source: %q is a file, not a directory", trimmed))
+				fmt.Fprintf(errOut, "[FAIL] --contract-source: %q is a file, not a directory\n"+
+					"       Fix: provide the path to a directory, not a file\n", trimmed)
+			} else {
+				fmt.Fprintf(out, "[OK]   Source directory: %s\n", trimmed)
+			}
 		}
 	}
 
@@ -319,5 +333,110 @@ func validateProtocolVersion(version uint32) error {
 			version, minSupportedProtocol, maxSupportedProtocol)
 	}
 
+	return nil
+}
+
+// runDebugDryRunPlan builds and renders an execution plan for the debug command
+// using the shared plan model. This replaces the ad hoc validation in the old
+// dry-run implementation with a structured, deterministic plan that shows exactly
+// what the command will do without performing any side effects.
+func runDebugDryRunPlan(cmd *cobra.Command, txHash string) error {
+	out := cmd.OutOrStdout()
+	errOut := cmd.ErrOrStderr()
+
+	// Run the same validation checks as the old dry-run, but collect failures
+	// for a structured report instead of printing immediately.
+	var failures []string
+
+	// Transaction hash format
+	if err := rpc.ValidateTransactionHash(txHash); err != nil {
+		failures = append(failures, fmt.Sprintf("transaction hash: %v", err))
+	}
+
+	// Network selection
+	if err := validateNetworkName(networkFlag); err != nil {
+		failures = append(failures, fmt.Sprintf("network: %v", err))
+	}
+
+	if compareNetworkFlag != "" {
+		if err := validateNetworkName(compareNetworkFlag); err != nil {
+			failures = append(failures, fmt.Sprintf("compare-network: %v", err))
+		} else if strings.EqualFold(networkFlag, compareNetworkFlag) {
+			failures = append(failures, fmt.Sprintf("compare-network: cannot be the same as primary network %q", networkFlag))
+		}
+	}
+
+	// RPC endpoint configuration
+	if rpcURLFlag != "" {
+		if err := validateRPCURL(rpcURLFlag); err != nil {
+			failures = append(failures, fmt.Sprintf("rpc-url: %v", err))
+		}
+	}
+
+	// Simulator binary check
+	simDep := checkSimulator(false)
+	if !simDep.Installed {
+		failures = append(failures, "simulator: binary not found or incompatible")
+	} else if simDep.Version != "" {
+		if err := validateSimulatorVersion(simDep.Version); err != nil {
+			failures = append(failures, fmt.Sprintf("simulator version: %v", err))
+		}
+	}
+
+	// If validation failed, print errors and exit
+	if len(failures) > 0 {
+		fmt.Fprintf(errOut, "Dry-run validation FAILED: %d error(s)\n", len(failures))
+		for i, f := range failures {
+			fmt.Fprintf(errOut, "  %d. %s\n", i+1, f)
+		}
+		return fmt.Errorf("dry-run validation failed with %d error(s)", len(failures))
+	}
+
+	// Validation passed - build and render the execution plan
+	simBinary := ""
+	if simDep.Installed {
+		simBinary = simDep.Path
+	}
+	simMode := "network"
+	rpcEndpoint := rpcURLFlag
+	if rpcEndpoint == "" {
+		cfg, cfgErr := config.Load()
+		if cfgErr == nil {
+			if len(cfg.SorobanRpcUrls) > 0 {
+				rpcEndpoint = cfg.SorobanRpcUrls[0]
+			} else if cfg.RpcUrl != "" {
+				rpcEndpoint = cfg.RpcUrl
+			}
+		}
+	}
+	var extraEndpoints []string
+	if cfg, cfgErr := config.Load(); cfgErr == nil && len(cfg.SorobanRpcUrls) > 1 {
+		extraEndpoints = cfg.SorobanRpcUrls[1:]
+	}
+
+	execPlan := plan.BuildDebugPlan(plan.DebugPlanOptions{
+		TxHash:              txHash,
+		Network:             networkFlag,
+		RPCEndpoint:         rpcEndpoint,
+		AdditionalEndpoints: extraEndpoints,
+		PinnedEndpoint:      pinEndpointFlag,
+		SimulatorBinary:     simBinary,
+		SimulatorMode:       simMode,
+		WasmPath:            wasmPath,
+		SnapshotPath:        snapshotFlag,
+		SaveSnapshotsPath:   saveSnapshotsFlag,
+		LoadSnapshotsPath:   loadSnapshotsFlag,
+		TraceOutputFile:     traceOutputFile,
+		AuditKey:            auditKeyFlag,
+		PublishIPFS:         publishIPFSFlag,
+		IPFSNode:            ipfsNodeFlag,
+		PublishArweave:      publishArweaveFlag,
+		ArweaveGateway:      arweaveGatewayFlag,
+		ExportSVG:           exportSVGFlag,
+		CacheDisabled:       noCacheFlag,
+		JSONOutput:          clioutput.WantsJSON(debugJSONFlag, debugFormatFlag),
+	})
+
+	fmt.Fprint(out, execPlan.RenderText())
 	return nil
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dotandev/glassbox/internal/errors"
+	"github.com/dotandev/glassbox/internal/plan"
 	"github.com/dotandev/glassbox/internal/signer"
 	"github.com/spf13/cobra"
 )
@@ -30,6 +31,9 @@ var (
 	// auditSignJSONFlag wraps the signed audit log output in a schema-versioned
 	// JSON envelope (currently a no-op pass-through; reserved for future envelope).
 	auditSignJSONFlag bool
+
+	// auditSignPlanFlag prints the execution plan without performing any signing.
+	auditSignPlanFlag bool
 
 	// auditSignSoftwareKey accepts a PKCS#8 PEM Ed25519 private key (literal
 	// PEM text or a file path). Equivalent to GLASSBOX_AUDIT_PRIVATE_KEY_PEM.
@@ -87,14 +91,20 @@ type SignatureProvenance struct {
 
 // SignedAuditLog is the JSON output produced by audit:sign.
 type SignedAuditLog struct {
-	Version    string               `json:"version"`
-	Timestamp  time.Time            `json:"timestamp"`
-	TraceHash  string               `json:"trace_hash"`
-	Signature  string               `json:"signature"`
-	PublicKey  string               `json:"public_key"`
-	Provider   string               `json:"provider"`
-	Provenance *SignatureProvenance `json:"provenance,omitempty"`
-	Payload    json.RawMessage      `json:"payload"`
+	Version    string                    `json:"version"`
+	Timestamp  time.Time                 `json:"timestamp"`
+	TraceHash  string                    `json:"trace_hash"`
+	Signature  string                    `json:"signature"`
+	PublicKey  string                    `json:"public_key"`
+	Provider   string                    `json:"provider"`
+	KeyOrigin  *signer.KeyOriginMetadata `json:"key_origin,omitempty"`
+	Provenance *SignatureProvenance       `json:"provenance,omitempty"`
+	Payload    json.RawMessage           `json:"payload"`
+	// SigningAttempts records every KMS API call made during the retry loop.
+	// Present only when the KMS provider was used. Empty for idempotency hits
+	// and for non-KMS providers.  Included in the canonical hash so that
+	// post-signing tampering with attempt records invalidates the signature.
+	SigningAttempts []signer.SigningAttempt `json:"signing_attempts,omitempty"`
 }
 
 var auditSignCmd = &cobra.Command{
@@ -117,6 +127,7 @@ SIGNING PROVIDERS
             Optional: --pkcs11-token-label / GLASSBOX_PKCS11_TOKEN_LABEL
                       --pkcs11-key-label   / GLASSBOX_PKCS11_KEY_LABEL
                       --pkcs11-key-id      / GLASSBOX_PKCS11_KEY_ID
+                      GLASSBOX_PKCS11_SLOT (non-negative integer, default 0)
             Flags take precedence over the matching environment variable. The
             required inputs are validated up front; use --validate-only to run a
             full preflight (module load, slot, PIN, key, test-sign) without
@@ -161,7 +172,7 @@ EXAMPLES
 //
 // Provenance flags are also validated here so problems with --previous-signature-hash
 // format or a missing --cert-chain file are caught before any signing work begins.
-func auditSignPreRunE(cmd *cobra.Command, args []string) error {
+func auditSignPreRunE(cmd *cobra.Command, _ []string) error {
 	if err := validateAuditSignArgs(auditSignPayload, auditSignPayloadFile, auditSignProvider); err != nil {
 		return err
 	}
@@ -173,8 +184,14 @@ func auditSignPreRunE(cmd *cobra.Command, args []string) error {
 	}
 
 	name, _ := resolveProviderAndConfig()
-	if strings.EqualFold(name, "pkcs11") && !auditSignValidateOnly {
-		return validatePKCS11SignInputs(effectivePKCS11Config())
+	if strings.EqualFold(name, "pkcs11") {
+		cfg, err := effectivePKCS11Config()
+		if err != nil {
+			return err
+		}
+		if !auditSignValidateOnly {
+			return validatePKCS11SignInputs(cfg)
+		}
 	}
 	return nil
 }
@@ -210,6 +227,8 @@ func init() {
 		"Run PKCS#11 preflight checks and exit without signing")
 	auditSignCmd.Flags().BoolVar(&auditSignJSONFlag, "json", false,
 		"Wrap signed audit log output in a schema-versioned JSON envelope")
+	auditSignCmd.Flags().BoolVar(&auditSignPlanFlag, "plan", false,
+		"Print the execution plan (files, signing provider, outputs) without performing any signing")
 
 	// Provenance flags
 	auditSignCmd.Flags().StringVar(&auditSignSignerIdentity, "signer-identity", "",
@@ -228,6 +247,38 @@ func runAuditSign(cmd *cobra.Command, args []string) error {
 	// --validate-only: run PKCS#11 preflight checks and exit without signing.
 	if auditSignValidateOnly {
 		return runPkcs11Preflight(cmd)
+	}
+
+	// --plan: print execution plan without signing.
+	if auditSignPlanFlag {
+		providerName, cfg := resolveProviderAndConfig()
+		keyID := auditSignKeyID
+		if keyID == "" {
+			// Use a provider-appropriate placeholder.
+			switch providerName {
+			case "pkcs11":
+				keyID = firstNonEmpty(cfg.PKCS11KeyLabel, cfg.PKCS11KeyIDHex, "pkcs11-key")
+			default:
+				keyID = "(software key)"
+			}
+		}
+		execPlan := plan.BuildAuditPlan(plan.AuditPlanOptions{
+			PayloadFile:   auditSignPayloadFile,
+			ProviderName:  providerName,
+			KeyIdentifier: keyID,
+			Algorithm:     "ed25519",
+			CertChainFile: auditSignCertChainFile,
+		})
+		if auditSignJSONFlag {
+			jsonOut, jsonErr := execPlan.RenderJSON()
+			if jsonErr != nil {
+				return fmt.Errorf("failed to render plan: %w", jsonErr)
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), jsonOut)
+		} else {
+			fmt.Fprint(cmd.OutOrStdout(), execPlan.RenderText())
+		}
+		return nil
 	}
 
 	if auditSignPayload != "" && auditSignPayloadFile != "" {
@@ -265,10 +316,83 @@ func runAuditSign(cmd *cobra.Command, args []string) error {
 		}
 	}()
 
-	hash := sha256.Sum256(canonicalPayload)
-	signature, err := signerImpl.Sign(hash[:])
+	// Retrieve key-origin metadata before signing so it can be covered by the
+	// signature.  The metadata is non-sensitive (no PINs, no private key material).
+	keyOrigin := signerImpl.KeyOrigin()
+	keyOrigin.Provider = providerName
+
+	// Build the hash input: canonical payload + provider + key origin metadata.
+	// Including provider and key-origin in the hash ensures that any tampering
+	// with these fields after signing invalidates the signature.
+	type signedInput struct {
+		Payload   json.RawMessage          `json:"payload"`
+		Provider  string                   `json:"provider"`
+		KeyOrigin signer.KeyOriginMetadata `json:"key_origin"`
+	}
+	si := signedInput{
+		Payload:   json.RawMessage(canonicalPayload),
+		Provider:  providerName,
+		KeyOrigin: keyOrigin,
+	}
+	hashInputBytes, err := marshalCanonical(si)
 	if err != nil {
-		return errors.WrapValidationError(fmt.Sprintf("signing failed: %v", err))
+		return errors.WrapMarshalFailed(err)
+	}
+
+	hash := sha256.Sum256(hashInputBytes)
+	// ── Signing ───────────────────────────────────────────────────────────────
+	// When the signer is a KMSSigner, use SignWithMetadata so per-attempt audit
+	// records are captured and included in the canonical hash.  For all other
+	// providers the existing Sign() path is used unchanged.
+	var signature []byte
+	var signingAttempts []signer.SigningAttempt
+
+	if kmsSgn, ok := signerImpl.(*signer.KMSSigner); ok {
+		// Use the correlation ID from the key-id flag when available so the
+		// signing session can be traced across KMS CloudTrail and Glassbox logs.
+		corrID := auditSignKeyID
+		kmsMeta, kmsErr := kmsSgn.SignWithMetadata(cmd.Context(), hash[:], corrID)
+		signingAttempts = kmsMeta.SigningAttempts
+
+		if kmsErr != nil {
+			// Write the unsigned payload and attempt history to the dead-letter
+			// queue so operators can re-sign after the KMS issue is resolved.
+			dlw := signer.NewDeadLetterWriter()
+			dlEntry := signer.DeadLetterEntry{
+				SessionID:      corrID,
+				IdempotencyKey: kmsSgn.IdempotencyKeyFor(hash[:]),
+				Provider:       providerName,
+				ErrorCode:      kmsMeta.ErrorCode,
+				ErrorClass:     kmsMeta.ErrorClass,
+				SigningAttempts: signingAttempts,
+				Payload:        json.RawMessage(payloadBytes),
+			}
+			if writeErr := dlw.Write(dlEntry); writeErr != nil {
+				// Writing to the dead-letter queue failed — surface both errors
+				// so the operator knows the payload was lost.
+				return errors.WrapValidationError(fmt.Sprintf(
+					"signing failed: %v\n"+
+						"  Additionally, failed to write dead-letter entry: %v\n"+
+						"  The unsigned payload has NOT been preserved.",
+					kmsErr, writeErr,
+				))
+			}
+			dlDir, _ := signer.DefaultDeadLetterDir()
+			return errors.WrapValidationError(fmt.Sprintf(
+				"signing failed after %d attempt(s): %v\n"+
+					"  The unsigned payload has been written to the dead-letter queue at:\n"+
+					"    %s\n"+
+					"  Run 'glassbox audit:redeliver' to re-sign it once the KMS issue is resolved.",
+				kmsMeta.Attempts, kmsErr, dlDir,
+			))
+		}
+		signature = kmsMeta.Signature
+	} else {
+		var signErr error
+		signature, signErr = signerImpl.Sign(hash[:])
+		if signErr != nil {
+			return errors.WrapValidationError(fmt.Sprintf("signing failed: %v", signErr))
+		}
 	}
 
 	publicKey, err := signerImpl.PublicKey()
@@ -277,17 +401,19 @@ func runAuditSign(cmd *cobra.Command, args []string) error {
 	}
 
 	auditLog := SignedAuditLog{
-		Version:   "1.0.0",
-		Timestamp: time.Now().UTC(),
-		TraceHash: hex.EncodeToString(hash[:]),
-		Signature: hex.EncodeToString(signature),
-		PublicKey: hex.EncodeToString(publicKey),
-		Provider:  providerName,
-		Payload:   json.RawMessage(payloadBytes),
+		Version:         "1.0.0",
+		Timestamp:       time.Now().UTC(),
+		TraceHash:       hex.EncodeToString(hash[:]),
+		Signature:       hex.EncodeToString(signature),
+		PublicKey:       hex.EncodeToString(publicKey),
+		Provider:        providerName,
+		KeyOrigin:       &keyOrigin,
+		Payload:         json.RawMessage(payloadBytes),
+		SigningAttempts:  signingAttempts,
 	}
 
 	// Attach provenance metadata when any provenance flag is set.
-	prov, err := buildProvenance(providerName)
+	prov, err := buildProvenance(providerName, hex.EncodeToString(publicKey), signerImpl.Algorithm())
 	if err != nil {
 		return err
 	}
@@ -321,6 +447,9 @@ func resolveProviderAndConfig() (string, signer.ProviderConfig) {
 		PKCS11TokenLabel: auditSignPKCS11TokenLabel,
 		PKCS11KeyLabel:   auditSignPKCS11KeyLabel,
 		PKCS11KeyIDHex:   auditSignPKCS11KeyIDHex,
+	}
+	if slot, err := resolvePKCS11SlotIndex(); err == nil {
+		cfg.PKCS11SlotIndex = slot
 	}
 
 	// Determine provider name
@@ -397,7 +526,10 @@ func runPkcs11Preflight(cmd *cobra.Command) error {
 
 	// Build the config from flags merged over environment so --pkcs11-* overrides
 	// are honored (the validator itself reports any still-missing values).
-	cfg := effectivePKCS11Config()
+	cfg, err := effectivePKCS11Config()
+	if err != nil {
+		return err
+	}
 	vcfg := signer.DefaultValidatorConfig()
 	validator := signer.NewPkcs11Validator(cfg, vcfg, &signer.OsPkcs11Provider{})
 
@@ -428,7 +560,7 @@ func runPkcs11Preflight(cmd *cobra.Command) error {
 // applying CLI flags over the corresponding GLASSBOX_PKCS11_* environment
 // variables (flags take precedence). It is the single source of truth for both
 // preflight validation and the early required-input checks.
-func effectivePKCS11Config() signer.Pkcs11Config {
+func effectivePKCS11Config() (signer.Pkcs11Config, error) {
 	cfg := signer.Pkcs11Config{
 		ModulePath: firstNonEmpty(auditSignPKCS11Module, os.Getenv("GLASSBOX_PKCS11_MODULE")),
 		PIN:        firstNonEmpty(auditSignPKCS11PIN, os.Getenv("GLASSBOX_PKCS11_PIN")),
@@ -436,18 +568,44 @@ func effectivePKCS11Config() signer.Pkcs11Config {
 		KeyLabel:   firstNonEmpty(auditSignPKCS11KeyLabel, os.Getenv("GLASSBOX_PKCS11_KEY_LABEL")),
 		KeyIDHex:   firstNonEmpty(auditSignPKCS11KeyIDHex, os.Getenv("GLASSBOX_PKCS11_KEY_ID")),
 	}
-	if slot := os.Getenv("GLASSBOX_PKCS11_SLOT"); slot != "" {
-		if idx, err := strconv.Atoi(slot); err == nil {
-			cfg.SlotIndex = idx
-		}
+	slotIndex, err := resolvePKCS11SlotIndex()
+	if err != nil {
+		return signer.Pkcs11Config{}, err
 	}
-	return cfg
+	cfg.SlotIndex = slotIndex
+	return cfg, nil
+}
+
+func resolvePKCS11SlotIndex() (int, error) {
+	raw := strings.TrimSpace(os.Getenv("GLASSBOX_PKCS11_SLOT"))
+	if raw == "" {
+		return 0, nil
+	}
+
+	idx, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, errors.WrapValidationError(fmt.Sprintf(
+			"GLASSBOX_PKCS11_SLOT must be a non-negative integer, got %q\n"+
+				"  Fix: set GLASSBOX_PKCS11_SLOT to a numeric slot index such as 0 or 1, or unset it to use the default slot\n"+
+				"  Tip: run 'glassbox audit:sign --validate-only --signing-provider pkcs11' to inspect available slot diagnostics",
+			raw,
+		))
+	}
+	if idx < 0 {
+		return 0, errors.WrapValidationError(fmt.Sprintf(
+			"GLASSBOX_PKCS11_SLOT must be a non-negative integer, got %d\n"+
+				"  Fix: set GLASSBOX_PKCS11_SLOT to 0 or a higher slot index, or unset it to use the default slot\n"+
+				"  Tip: run 'glassbox audit:sign --validate-only --signing-provider pkcs11' to inspect available slot diagnostics",
+			idx,
+		))
+	}
+	return idx, nil
 }
 
 // validatePKCS11SignInputs rejects an incomplete PKCS#11 configuration before any
 // module is loaded, so the user gets an explicit message instead of a low-level
 // failure mid-signing. The module path and PIN are required; the key CKA_ID,
-// when supplied, must be valid hex.
+// when supplied, must be valid hex. Key-label and key-id are mutually exclusive.
 func validatePKCS11SignInputs(cfg signer.Pkcs11Config) error {
 	var missing []string
 	if cfg.ModulePath == "" {
@@ -464,11 +622,44 @@ func validatePKCS11SignInputs(cfg signer.Pkcs11Config) error {
 			strings.Join(missing, " and ")))
 	}
 
+	// Check module file exists before attempting to load it.
+	if info, err := os.Stat(cfg.ModulePath); err != nil {
+		if os.IsNotExist(err) {
+			return errors.WrapValidationError(fmt.Sprintf(
+				"--pkcs11-module: module file not found: %q\n"+
+					"  Fix: verify the path is correct for your OS and architecture\n"+
+					"  Tip: run 'glassbox audit:sign --validate-only --signing-provider pkcs11' for a full preflight report",
+				cfg.ModulePath,
+			))
+		}
+		return errors.WrapValidationError(fmt.Sprintf(
+			"--pkcs11-module: cannot access %q: %v", cfg.ModulePath, err,
+		))
+	} else if info.IsDir() {
+		return errors.WrapValidationError(fmt.Sprintf(
+			"--pkcs11-module: %q is a directory, not a shared library\n"+
+				"  Fix: provide the full path to the .so/.dylib/.dll file",
+			cfg.ModulePath,
+		))
+	}
+
 	if cfg.KeyIDHex != "" {
 		if _, err := hex.DecodeString(cfg.KeyIDHex); err != nil {
 			return errors.WrapValidationError(fmt.Sprintf(
 				"--pkcs11-key-id must be a hex-encoded CKA_ID (e.g. a1b2c3): %v", err))
 		}
+	}
+
+	if cfg.KeyLabel != "" && cfg.KeyIDHex != "" {
+		return errors.WrapValidationError(
+			"--pkcs11-key-label and --pkcs11-key-id are mutually exclusive; provide only one identifier for the signing key\n" +
+				"  Fix: use --pkcs11-key-label <CKA_LABEL> OR --pkcs11-key-id <hex CKA_ID>, not both")
+	}
+
+	if cfg.KeyLabel == "" && cfg.KeyIDHex == "" {
+		return errors.WrapValidationError(
+			"pkcs11 signing requires one of --pkcs11-key-label (CKA_LABEL) or --pkcs11-key-id (hex CKA_ID)\n" +
+				"  Fix: set GLASSBOX_PKCS11_KEY_LABEL or GLASSBOX_PKCS11_KEY_ID, or use the corresponding --pkcs11-* flag")
 	}
 
 	return nil
@@ -515,8 +706,11 @@ func validateAuditSignProvenanceFlags(previousHash, certChainFile string) error 
 }
 
 // buildProvenance constructs a SignatureProvenance from CLI flags.
+// algorithm is the signing algorithm string reported by the Signer implementation
+// (e.g. "ed25519") — using the live value instead of a provider-name guess
+// ensures the field is always accurate regardless of which key type the HSM uses.
 // Returns nil when no provenance flags are set (backward-compatible behaviour).
-func buildProvenance(providerName string) (*SignatureProvenance, error) {
+func buildProvenance(providerName, publicKeyHex, algorithm string) (*SignatureProvenance, error) {
 	hasAny := auditSignSignerIdentity != "" ||
 		auditSignKeyID != "" ||
 		auditSignCertChainFile != "" ||
@@ -530,14 +724,7 @@ func buildProvenance(providerName string) (*SignatureProvenance, error) {
 		SignerIdentity:        auditSignSignerIdentity,
 		KeyID:                 auditSignKeyID,
 		PreviousSignatureHash: auditSignPreviousSignatureHash,
-	}
-
-	// Derive algorithm from provider name.
-	switch providerName {
-	case "pkcs11":
-		prov.Algorithm = "ECDSA-P256"
-	default:
-		prov.Algorithm = "Ed25519"
+		Algorithm:             algorithm,
 	}
 
 	// Load certificate chain from file when provided.

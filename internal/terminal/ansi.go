@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/dotandev/glassbox/internal/termctx"
 	"github.com/mattn/go-isatty"
 )
 
@@ -37,6 +38,11 @@ func (r *ANSIRenderer) IsTTY() bool {
 }
 
 func (r *ANSIRenderer) checkTTY() bool {
+	// Non-interactive mode (set by --non-interactive flag, CI env, or pipe
+	// detection) takes precedence over everything else.
+	if termctx.GlobalNonInteractive() {
+		return false
+	}
 	if _, ok := os.LookupEnv("NO_COLOR"); ok {
 		return false
 	}
@@ -62,6 +68,11 @@ func (r *ANSIRenderer) Println(a ...any) {
 }
 
 func (r *ANSIRenderer) ClearLine() {
+	// Suppress cursor-control sequences in non-interactive mode — they corrupt
+	// plain-text output in pipes, CI logs, and redirected streams.
+	if termctx.GlobalNonInteractive() {
+		return
+	}
 	fmt.Print("\r\033[K")
 }
 
@@ -124,6 +135,9 @@ func (r *ANSIRenderer) Symbol(name string) string { //nolint:gocyclo // Large sw
 		case "check":
 			return "[OK]"
 		case "cross":
+			// Intentional TTY/non-TTY divergence: "[FAIL]" is more descriptive
+			// for terminal output; "[X]" is the compact form for plain-text logs.
+			// Documented in docs/no-color.md §"Symbol divergence between TTY and non-TTY modes".
 			return "[FAIL]"
 		case "warn":
 			return "[!]"
@@ -183,6 +197,11 @@ func (r *ANSIRenderer) Symbol(name string) string { //nolint:gocyclo // Large sw
 	case "book":
 		return "[?]"
 	case "wave":
+		// "wave" is intentionally empty in non-TTY mode: it is decorative only
+		// and must produce no output in plain-text, CI, or screen-reader contexts.
+		// Callers that need visible output must use a different symbol name.
+		// See docs/command-development-guide.md §8 and TestSymbol_AllKnownNames
+		// in platform_tty_test.go.
 		return ""
 	case "magnify":
 		return "[?]"

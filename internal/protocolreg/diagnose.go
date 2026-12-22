@@ -56,6 +56,11 @@ type DiagnosticReport struct {
 	// ConflictingHandler is the handler path that currently owns the
 	// registration when ConflictDetected is true.
 	ConflictingHandler string `json:"conflicting_handler,omitempty"`
+	// TraceContext carries the W3C trace identifiers for the active diagnostic
+	// span, when the diagnostic was triggered by a deep-link invocation that
+	// included trace-context parameters. Populated by the caller via
+	// DiagnosticReport.WithTraceContext; nil when no context is available.
+	TraceContext *URITraceContext `json:"trace_context,omitempty"`
 }
 
 // RepairResult describes the outcome of a Repair attempt.
@@ -69,6 +74,14 @@ type RepairResult struct {
 	// PermissionHint is set when the repair failed due to insufficient
 	// privileges, with a platform-specific hint for the user.
 	PermissionHint string
+}
+
+// WithTraceContext attaches W3C trace-context identifiers to the report so
+// that downstream telemetry can correlate this diagnostic run with its
+// originating distributed trace. Returns the report for chaining.
+func (r *DiagnosticReport) WithTraceContext(tc *URITraceContext) *DiagnosticReport {
+	r.TraceContext = tc
+	return r
 }
 
 // Diagnose inspects the current protocol registration state and returns a
@@ -121,6 +134,16 @@ func (r *Registrar) Diagnose() *DiagnosticReport {
 func (r *Registrar) Repair() *RepairResult {
 	result := &RepairResult{}
 
+	// Guard against a misconfigured Registrar — an empty executable path means
+	// any registration we write will point nowhere and immediately conflict again.
+	if r.executablePath == "" {
+		result.Err = fmt.Errorf(
+			"cannot repair: executable path is empty\n" +
+				"  Fix: ensure glassbox is invoked from a valid binary path, not via 'go run'",
+		)
+		return result
+	}
+
 	// Run diagnostics first to understand what needs fixing.
 	diag := r.Diagnose()
 	if diag.Status == StatusOK {
@@ -132,6 +155,13 @@ func (r *Registrar) Repair() *RepairResult {
 	if diag.Status == StatusError {
 		result.Err = fmt.Errorf("cannot repair: %s", strings.Join(diag.Issues, "; "))
 		return result
+	}
+
+	// When a conflicting handler was detected, record which binary is being displaced.
+	if diag.ConflictDetected {
+		result.Actions = append(result.Actions,
+			fmt.Sprintf("Conflicting registration detected (handler: %s); overwriting with current executable.",
+				diag.ConflictingHandler))
 	}
 
 	// Attempt re-registration.

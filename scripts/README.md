@@ -6,9 +6,11 @@ This directory contains utility scripts for testing, verification, and automatio
 
 ### `verify_issues.sh`
 
-Automated verification script for GitHub issues.
+Automated verification script for GitHub issues and local `issues.md` files.
 
-**Purpose**: Verifies that all issues are created correctly with proper labels and format.
+**Purpose**: Verifies that all issues are created correctly with proper labels,
+required content sections, and no duplicate titles.  The expected issue count
+is configurable to support different backlog wave sizes (default: **120**).
 
 **Prerequisites**:
 1. Install GitHub CLI: https://cli.github.com/
@@ -28,54 +30,45 @@ Automated verification script for GitHub issues.
 **Usage**:
 
 ```bash
-# Basic verification
+# Basic verification (expects 120 issues with label new_for_wave)
 ./scripts/verify_issues.sh
 
-# Verify and export issues to JSON
+# Override expected count at runtime (e.g. a 40-item wave)
+./scripts/verify_issues.sh --count 40
+
+# Override via environment variable (useful in CI)
+GLASSBOX_ISSUE_COUNT=40 ./scripts/verify_issues.sh
+
+# Verify and export fetched issues to JSON
 ./scripts/verify_issues.sh --export
+
+# Validate only a local issues.md without network access
+./scripts/verify_issues.sh --local-only --file issues.md
+
+# Combine: check GitHub AND validate a local file
+./scripts/verify_issues.sh --file issues.md
 ```
+
+**Options**:
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--count N` | Expected issue count | `120` (or `$GLASSBOX_ISSUE_COUNT`) |
+| `--label LABEL` | GitHub label to filter on | `new_for_wave` |
+| `--repo OWNER/REPO` | Target repository | `pugsley76/glassbox` |
+| `--file PATH` | Local issues.md to parse | auto-detected if `issues.md` exists |
+| `--export` | Write fetched issues to `issues_export.json` | off |
+| `--local-only` | Skip GitHub API; only validate `--file` | off |
 
 **What it checks**:
--  Issue count (expects 40 issues)
--  All issues have `new_for_wave` label
--  Issue format compliance (spot-checks first 5 issues)
--  Required sections present:
-  - Requirements and Context
-  - Success Criteria
-  - Suggested Execution
-
-**Output**:
-```
-=========================================
-GitHub Issues Verification Script
-=========================================
-
-[OK] GitHub CLI found
-[OK] Authenticated with GitHub
-
-Checking issues with label 'new_for_wave'...
-Found: 40 issues
-Expected: 40 issues
-
-[OK] Issue count matches expected
-
-Fetching issue details...
-
-Verifying labels...
-[OK] All issues have the 'new_for_wave' label
-
-Spot-checking issue format (first 5 issues)...
-[OK] All spot-checked issues have correct format
-
-=========================================
-Verification Summary
-=========================================
-[OK] Issue count: 40/40
-[OK] Labels applied correctly
-[OK] Format checks passed
-
- All verifications passed!
-```
+- Issue count matches expected value
+- All issues have the `new_for_wave` label
+- No duplicate issue titles
+- Required sections present in every issue (no checkbox syntax required):
+  - `Description`
+  - `Work to be done`
+  - `Implementation procedure`
+  - `Acceptance criteria`
 
 **Troubleshooting**:
 
@@ -91,10 +84,188 @@ Verification Summary
 
 - **Error: Issue count mismatch**
   - Check if all issues were created
+  - Override with `--count N` or `GLASSBOX_ISSUE_COUNT=N` for a different wave size
   - Verify the label name is correct
-  - Check repository name
 
-## Manual Verification
+## Release scripts
+
+The following scripts are used in the release pipeline and can be run locally
+to verify or reproduce release artifacts.
+
+### `verify-release.sh`
+
+Smoke-tests release artifacts in `dist/release/` (or a directory you supply).
+
+**Checks performed:**
+1. All five expected binaries exist and are non-empty:
+   `glassbox-linux-amd64`, `glassbox-linux-arm64`,
+   `glassbox-darwin-amd64`, `glassbox-darwin-arm64`,
+   `glassbox-windows-amd64.exe`
+2. Each binary is exercised with five offline commands (`--version`, `--help`,
+   `debug --demo`, `debug --dry-run --help`, `version --json`) on the native
+   platform. Cross-platform binaries are run via `wine` (Windows on Linux) or
+   `qemu-*-static` (cross-arch Linux) when available; otherwise reported as
+   `[SKIP-UNAVAILABLE]` — not a failure.
+3. `checksums.sha256` exists and all entries pass `sha256sum --check`.
+4. `version.txt` contains non-empty `version`, `commit`, and `build_date` fields.
+
+**Usage:**
+```bash
+# Run against the default dist/release directory
+bash scripts/verify-release.sh
+
+# Run against a custom directory
+bash scripts/verify-release.sh /path/to/dist
+```
+
+**Called by:** `make verify-release` and the `package` job in
+`.github/workflows/release.yml`.
+
+**Expected exit codes:** `0` all checks passed, `1` one or more checks failed.
+
+---
+
+### `check-reproducibility.sh`
+
+Builds a release binary twice in fully isolated `GOPATH`/`GOCACHE`
+environments and compares SHA-256 hashes to confirm byte-identical output.
+
+**Supported targets:** `linux-amd64` (default), `linux-arm64`, `darwin-amd64`,
+`darwin-arm64`, `windows-amd64`.
+
+**Usage:**
+```bash
+# Default: linux-amd64
+make reproducibility-check
+bash scripts/check-reproducibility.sh
+
+# Specific target
+bash scripts/check-reproducibility.sh darwin-arm64
+
+# Keep temp dirs for diffoscope inspection
+KEEP_BUILD_DIRS=1 bash scripts/check-reproducibility.sh linux-amd64
+```
+
+**Expected output (success):**
+```
+Reproducibility check
+  Target             : linux-amd64 (linux/amd64)
+  SOURCE_DATE_EPOCH  : 1700000000
+  ...
+  [PASS] Binary identical: 4f3e2a1b...
+  [PASS] Archive identical: 9c8d7e6f...
+Result: builds are reproducible for target linux-amd64.
+```
+
+See [docs/reproducible-builds.md](../docs/reproducible-builds.md) for the full
+troubleshooting guide.
+
+---
+
+### `verify-manifest.sh`
+
+Offline verification of a signed release `manifest.json`. Requires only
+`bash`, `python3`, and optionally `pip install cryptography` for the Ed25519
+signature step.
+
+**Usage:**
+```bash
+# Verify manifest and artifacts in dist/release
+bash scripts/verify-manifest.sh dist/release/manifest.json dist/release
+
+# Verify after downloading a release
+curl -LO https://github.com/dotandev/glassbox/releases/download/v1.2.3/manifest.json
+pip install cryptography
+bash scripts/verify-manifest.sh manifest.json .
+```
+
+**Expected exit codes:** `0` all checks passed, `1` one or more checks failed.
+
+---
+
+### `verify_protocol_registration_windows.ps1`
+
+Smoke-tests the `glassbox://` custom URL protocol handler registry entries on
+Windows. Verifies that `HKCU\Software\Classes\glassbox` and its
+`\shell\open\command` sub-key exist, that the `URL Protocol` value is present,
+and that the command string invokes `protocol-handler`.
+
+Set `GLASSBOX_BINARY` to verify the command references a specific binary path.
+
+**Usage:**
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\verify_protocol_registration_windows.ps1
+
+# With binary path check
+$env:GLASSBOX_BINARY = "C:\Program Files\Glassbox\glassbox.exe"
+powershell -ExecutionPolicy Bypass -File scripts\verify_protocol_registration_windows.ps1
+```
+
+---
+
+### `verify_protocol_registration_macos.sh`
+
+Smoke-tests the `glassbox://` protocol handler on macOS. Checks the `.app`
+bundle plist, the helper executable, and (when `lsregister` is available) the
+Launch Services database.
+
+**Usage:**
+```bash
+bash scripts/verify_protocol_registration_macos.sh
+GLASSBOX_BINARY=/usr/local/bin/glassbox bash scripts/verify_protocol_registration_macos.sh
+```
+
+---
+
+### `verify_protocol_registration_linux.sh`
+
+Smoke-tests the `glassbox://` protocol handler on Linux. Checks the
+`.desktop` file, the helper script, and the `xdg-mime` default handler.
+
+**Usage:**
+```bash
+bash scripts/verify_protocol_registration_linux.sh
+GLASSBOX_BINARY=/usr/local/bin/glassbox bash scripts/verify_protocol_registration_linux.sh
+```
+
+---
+
+### `index_regression_fixtures.sh`
+
+Builds and validates a repository-wide regression fixture index at
+`test/regression/fixture_index.json`.
+
+**Purpose**: Provides a single authoritative catalogue of every fixture across
+all seven regression layers (`rpc`, `trace`, `sourcemap`, `session`, `audit`,
+`replay`, `cli`).  The index records each fixture's path, layer, failure class,
+issue/PR reference, schema version, and test name.  CI fails on orphaned
+entries, duplicates, or missing issue references.
+
+**Usage**:
+
+```bash
+# Regenerate the index
+./scripts/index_regression_fixtures.sh
+
+# Validate an existing index without regenerating (CI mode)
+./scripts/index_regression_fixtures.sh --check-only
+
+# Use a non-default fixtures directory
+./scripts/index_regression_fixtures.sh --fixtures-dir my/fixtures
+
+# Write index to a custom location
+./scripts/index_regression_fixtures.sh --output /tmp/index.json
+```
+
+**What it checks**:
+- Every fixture has a recognised layer name
+- Every fixture filename contains an issue or PR reference (e.g. `issue123`)
+- No duplicate fixture IDs within the same layer
+- All indexed files exist on disk
+
+---
+
+
 
 If you prefer manual verification using GitHub API:
 
