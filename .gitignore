@@ -1,3 +1,7 @@
+# --- Test snapshots ---
+**/__snapshots__/
+*.snap
+
 # --- Compiled binaries/libraries ---
 /erst
 *.exe
